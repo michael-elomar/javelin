@@ -12,8 +12,10 @@ find_package(Protobuf REQUIRED)
 
 set(SRC_FILES
 	src/main.cpp
+	src/actuator.cpp
 	src/logger.cpp
 	src/model.cpp
+	src/sensor.cpp
 	src/world.cpp
 )
 
@@ -30,6 +32,7 @@ add_executable(${PROJECT_NAME} ${SRC_FILES})
 target_include_directories(${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${INCLUDE}>)
 target_link_libraries(${PROJECT_NAME} PUBLIC
 	Eigen3::Eigen
+	${PROJECT_NAME}-pb-cc
 	protobuf::libprotobuf
 	nexus
 	neutron

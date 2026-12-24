@@ -1,5 +1,7 @@
 #include "javelin.hpp"
+#include <algorithm>
 #include <iostream>
+#include <utility>
 #include <signal.h>
 
 namespace javelin {
@@ -31,6 +33,12 @@ World::World()
 
 World::~World()
 {
+	// Models may outlive the loop that handles their FIFO events.
+	for (auto *model : mModels) {
+		model->mActuator.reset();
+		model->mParentWorld = nullptr;
+		model->mLogger = nullptr;
+	}
 	delete mLogger;
 	delete mHandler;
 	delete mTimer;
@@ -43,12 +51,27 @@ void World::sigHandler(int signum)
 	sInstance->mLoop->wakeup();
 }
 
-bool World::insertModel(Model *model)
+bool World::insertModel(Model *model, const std::string &actuatorPath)
 {
+	if (!model || model->mParentWorld)
+		return false;
+
+	std::unique_ptr<FifoActuator> actuator;
+	if (!actuatorPath.empty())
+		actuator = std::make_unique<FifoActuator>(
+			*model, *mLoop, actuatorPath);
 	mModels.push_back(model);
+	model->mActuator = std::move(actuator);
 	model->setWorld(this);
 	model->setLogger(mLogger);
 	return true;
+}
+
+void World::removeModel(Model *model)
+{
+	auto it = std::find(mModels.begin(), mModels.end(), model);
+	if (it != mModels.end())
+		mModels.erase(it);
 }
 
 double World::getSimTime()
@@ -58,12 +81,12 @@ double World::getSimTime()
 
 void World::updateForces(Model *model)
 {
-	model->addWorldForce({0, 0, 1});
+	// model->addWorldForce({0, 0, 1});
 }
 
 bool World::step()
 {
-	for (auto modelPtr : mModels) {
+	for (auto *modelPtr : mModels) {
 		if (!modelPtr->isStatic()) {
 			updateForces(modelPtr);
 			modelPtr->preUpdate();

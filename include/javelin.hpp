@@ -3,10 +3,16 @@
 #include <Eigen/Eigen>
 #include <vector>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <neutron.hpp>
+#include <javelin-cc/imu.pb.h>
 
 namespace javelin {
+
+inline constexpr int kSimulationFrequencyHz = 1000;
 
 class Model;
 class World;
@@ -61,6 +67,96 @@ private:
 	bool readEntry(TelemetryEntry &entry);
 };
 
+class Sensor {
+public:
+	virtual ~Sensor();
+	int frequencyHz() const
+	{
+		return mFrequencyHz;
+	}
+
+protected:
+	explicit Sensor(int frequencyHz = kSimulationFrequencyHz);
+
+	// pointer to the model that the sensor is attached to
+	Model *mModel{nullptr};
+	double mSampleTime{0.0}; // simulation seconds at the end of this step
+
+	// function to capture the relevant data from the model
+	virtual void sense() = 0;
+
+private:
+	void tick();
+
+	const int mFrequencyHz;
+	int mPhase{0};
+
+	friend class Model;
+};
+
+class ImuSensor : public Sensor {
+public:
+	// An empty path disables FIFO output.
+	explicit ImuSensor(int frequencyHz = 200,
+			   const std::string &fifoPath = "/tmp/imu0");
+	~ImuSensor() override;
+	ImuSensor(const ImuSensor &) = delete;
+	ImuSensor &operator=(const ImuSensor &) = delete;
+
+	// Holds the last sample between updates.
+	const Imu &measurement() const;
+
+protected:
+	void sense() override;
+
+private:
+	void writeSample();
+
+	Imu mMeasurement;
+	int mFifo{-1};
+};
+
+class Actuator {
+public:
+	// [Fx, Fy, Fz, Tx, Ty, Tz] about the model's center of mass.
+	using Wrench = Eigen::Matrix<double, 6, 1>;
+
+	// The model must outlive the actuator.
+	explicit Actuator(Model &model);
+	virtual ~Actuator();
+
+	// Accumulate a load for the current physics step.
+	void applyWorldFrame(const Wrench &wrench);
+	void applyBodyFrame(const Wrench &wrench);
+
+	void applyWorldForce(const Eigen::Vector3d &force);
+	void applyWorldTorque(const Eigen::Vector3d &torque);
+	void applyBodyForce(const Eigen::Vector3d &force);
+	void applyBodyTorque(const Eigen::Vector3d &torque);
+
+private:
+	Model &mModel;
+};
+
+class FifoActuator final : public Actuator, private neutron::Loop::Handler {
+public:
+	FifoActuator(Model &model, neutron::Loop &loop, const std::string &path);
+	~FifoActuator() override;
+	FifoActuator(const FifoActuator &) = delete;
+	FifoActuator &operator=(const FifoActuator &) = delete;
+
+	void apply();
+
+private:
+	void processEvent(int fd, uint32_t events) override;
+
+	neutron::Loop &mLoop;
+	int mFd;
+	Wrench mCommand{Wrench::Zero()};
+	float mPacket[6]{};
+	size_t mReceived{0};
+};
+
 class Model {
 
 private:
@@ -89,7 +185,14 @@ public:
 				     const Eigen::Vector3d &point);
 	void addRelativeTorque(const Eigen::Vector3d &torque);
 
+	// The model takes ownership of the sensor.
+	void addSensor(Sensor *sensor);
+
 	/* getters */
+	const std::string &name() const
+	{
+		return mName;
+	}
 	Eigen::Vector3d LinearAcc();
 	Eigen::Vector3d AngularVel();
 
@@ -106,6 +209,7 @@ public:
 	Eigen::Vector3d toInertialFrame(const Eigen::Vector3d &vec);
 
 	friend class World;
+	friend class Sensor;
 
 private:
 	/* Linear velocity expressed in body frame */
@@ -155,11 +259,13 @@ private:
 	const double mMass;
 	const Eigen::Matrix3d mInertia;
 
-	double mTimeStep{1e-3};
+	double mTimeStep{1.0 / kSimulationFrequencyHz};
 	uint32_t id{0};
 	const std::string mName;
 
-	World *mParentWorld;
+	std::vector<Sensor *> mSensors;
+	std::unique_ptr<FifoActuator> mActuator;
+	World *mParentWorld{nullptr};
 	TelemetryLogger *mLogger;
 
 	bool mIsStatic{false};
@@ -172,7 +278,7 @@ public:
 
 	static void sigHandler(int signum);
 
-	bool insertModel(Model *modelPtr);
+	bool insertModel(Model *model, const std::string &actuatorPath = "");
 	double getSimTime();
 
 	void updateForces(Model *model);
@@ -182,22 +288,23 @@ public:
 	bool spin(double ts);
 
 private:
+	friend class Model;
+	void removeModel(Model *model);
+
 	neutron::Loop *mLoop;
 	neutron::Timer *mTimer;
 	neutron::Timer::Handler *mHandler;
 
 	TelemetryLogger *mLogger;
 	std::vector<Model *> mModels;
-	double mTimeStep{1e-3};
+	double mTimeStep{1.0 / kSimulationFrequencyHz};
 	double mSimTime{0.0};
 
 	bool mRunning;
 	inline static World *sInstance;
 };
 
-class QuadCopter : public Model {
-};
+class QuadCopter : public Model {};
 
-class Plane : public Model {
-};
+class Plane : public Model {};
 } // namespace javelin

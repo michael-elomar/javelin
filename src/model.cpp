@@ -57,6 +57,15 @@ Model::Model(const double mass,
 {
 }
 
+Model::~Model()
+{
+	if (mParentWorld)
+		mParentWorld->removeModel(this);
+
+	for (auto sensor : mSensors)
+		delete sensor;
+}
+
 void Model::setLogger(TelemetryLogger *logger)
 {
 	if (logger != nullptr)
@@ -105,8 +114,6 @@ void Model::logTelemetry()
 	mLogger->log(mName + ".attitude_quat.z", mWorldAttitudeQuaternion[3]);
 }
 
-Model::~Model() {}
-
 void Model::addRelativeForce(const Eigen::Vector3d &force)
 {
 	mTotalForce += force;
@@ -154,6 +161,11 @@ void Model::addWorldTorque(const Eigen::Vector3d &torque)
 
 void Model::addSensor(Sensor *sensor)
 {
+	if (!sensor || sensor->mModel)
+		return;
+
+	sensor->mModel = this;
+
 	mSensors.push_back(sensor);
 }
 
@@ -202,6 +214,10 @@ void Model::preUpdate()
 
 void Model::update()
 {
+	if (mActuator)
+		mActuator->apply();
+
+
 	mAcc = mTotalForce / mMass - mAngularVel.cross(mVel);
 	mAngularAcc =
 		mInertia.inverse()
@@ -222,18 +238,11 @@ void Model::update()
 
 void Model::postUpdate()
 {
-	/* TODO
-	 *	1. Update sensors
-	 * */
+	for (auto sensor : mSensors)
+		sensor->tick();
 
 	/* clear forces and torques for next time step */
 	mTotalForce = {0, 0, 0};
 	mTotalTorque = {0, 0, 0};
-
-	// for (auto sensor : mSensors) {
-	// 	nexus::Message *msg = sensor->aquireData();
-	// 	sensor->publishData(msg);
-	// 	delete msg;
-	// }
 }
 } // namespace javelin

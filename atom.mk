@@ -7,7 +7,9 @@ LOCAL_CATEGORY_PATH := bin
 LOCAL_DESCRIPTION := Physics Simulation for drones
 
 LOCAL_LIBRARIES := \
-	eigen
+	eigen \
+	libnexus \
+	libneutron
 
 LOCAL_C_INCLUDES := \
 	$(LOCAL_PATH)/include

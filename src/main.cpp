@@ -1,4 +1,3 @@
-#include <cmath>
 #include <javelin.hpp>
 #include <math.h>
 
@@ -13,15 +12,13 @@ int main(int argc, char *argv[])
 	javelin::World *world = new javelin::World();
 	javelin::Model *model = javelin::Model::create(1.0, inertia, "body");
 
-	// javelin::Sensor *imu = new javelin::ImuSensor("@unix:imu");
-	// model->addSensor(imu);
+	model->addSensor(new javelin::ImuSensor());
+	world->insertModel(model, "/tmp/actuator0");
 
-	world->insertModel(model);
+	world->spin();
 
-	world->spin(10);
-
-	delete model;
 	delete world;
+	delete model;
 
 	return 0;
 }
