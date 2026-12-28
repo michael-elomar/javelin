@@ -18,7 +18,7 @@ BreakBeforeTernaryOperators: false
 BreakBeforeBraces: WebKit
 BreakConstructorInitializers: BeforeColon
 BreakStringLiterals: false
-ColumnLimit: 80
+ColumnLimit: 100
 ContinuationIndentWidth: 8
 ConstructorInitializerIndentWidth: 8
 IndentCaseLabels: false
@@ -29,4 +29,4 @@ PenaltyReturnTypeOnItsOwnLine: 5000
 SortIncludes: false
 SpaceAfterCStyleCast: false
 UseTab: ForContinuationAndIndentation
-ForEachMacros: ['list_walk_forward', 'list_walk_forward_safe' ]
+ForEachMacros: ["list_walk_forward", "list_walk_forward_safe"]

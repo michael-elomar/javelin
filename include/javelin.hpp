@@ -2,10 +2,7 @@
 
 #include <Eigen/Eigen>
 #include <vector>
-#include <fstream>
-#include <map>
-#include <memory>
-#include <mutex>
+#include <csignal>
 #include <string>
 #include <neutron.hpp>
 #include <javelin-cc/imu.pb.h>
@@ -16,177 +13,53 @@ inline constexpr int kSimulationFrequencyHz = 1000;
 
 class Model;
 class World;
-
-class TelemetryLogger {
-private:
-	std::ofstream mLogFile;
-	std::mutex mLogMutex;
-	std::string mFilename;
-
-	// Get current timestamp as microseconds since epoch (8B)
-	uint64_t getCurrentTimestamp();
-
-public:
-	TelemetryLogger();
-	TelemetryLogger(const std::string &filename);
-	~TelemetryLogger();
-
-	// Log a single field (binary format)
-	void log(const std::string &field, double value);
-
-	// Log multiple fields at once
-	void log(const std::map<std::string, double> &fields);
-};
-
-struct TelemetryEntry {
-	uint64_t timestamp; // Microseconds since epoch
-	std::string field;  // Field name (e.g., "altitude")
-	double value;       // Field value
-};
-
-class TelemetryReader {
-public:
-	// Constructor: Open a binary log file for reading
-	TelemetryReader(const std::string &filename);
-	~TelemetryReader();
-
-	// Read all entries from the log file
-	std::vector<TelemetryEntry> readAll();
-
-	// Read entries one at a time (for streaming)
-	bool readNext(TelemetryEntry &entry);
-
-	// Reset the reader to the beginning of the file
-	void reset();
-
-private:
-	std::ifstream logFile;
-	std::string filename;
-
-	// Helper: Read a single entry from the file
-	bool readEntry(TelemetryEntry &entry);
-};
-
-class Sensor {
-public:
-	virtual ~Sensor();
-	int frequencyHz() const
-	{
-		return mFrequencyHz;
-	}
-
-protected:
-	explicit Sensor(int frequencyHz = kSimulationFrequencyHz);
-
-	// pointer to the model that the sensor is attached to
-	Model *mModel{nullptr};
-	double mSampleTime{0.0}; // simulation seconds at the end of this step
-
-	// function to capture the relevant data from the model
-	virtual void sense() = 0;
-
-private:
-	void tick();
-
-	const int mFrequencyHz;
-	int mPhase{0};
-
-	friend class Model;
-};
-
-class ImuSensor : public Sensor {
-public:
-	// An empty path disables FIFO output.
-	explicit ImuSensor(int frequencyHz = 200,
-			   const std::string &fifoPath = "/tmp/imu0");
-	~ImuSensor() override;
-	ImuSensor(const ImuSensor &) = delete;
-	ImuSensor &operator=(const ImuSensor &) = delete;
-
-	// Holds the last sample between updates.
-	const Imu &measurement() const;
-
-protected:
-	void sense() override;
-
-private:
-	void writeSample();
-
-	Imu mMeasurement;
-	int mFifo{-1};
-};
-
-class Actuator {
-public:
-	// [Fx, Fy, Fz, Tx, Ty, Tz] about the model's center of mass.
-	using Wrench = Eigen::Matrix<double, 6, 1>;
-
-	// The model must outlive the actuator.
-	explicit Actuator(Model &model);
-	virtual ~Actuator();
-
-	// Accumulate a load for the current physics step.
-	void applyWorldFrame(const Wrench &wrench);
-	void applyBodyFrame(const Wrench &wrench);
-
-	void applyWorldForce(const Eigen::Vector3d &force);
-	void applyWorldTorque(const Eigen::Vector3d &torque);
-	void applyBodyForce(const Eigen::Vector3d &force);
-	void applyBodyTorque(const Eigen::Vector3d &torque);
-
-private:
-	Model &mModel;
-};
-
-class FifoActuator final : public Actuator, private neutron::Loop::Handler {
-public:
-	FifoActuator(Model &model, neutron::Loop &loop, const std::string &path);
-	~FifoActuator() override;
-	FifoActuator(const FifoActuator &) = delete;
-	FifoActuator &operator=(const FifoActuator &) = delete;
-
-	void apply();
-
-private:
-	void processEvent(int fd, uint32_t events) override;
-
-	neutron::Loop &mLoop;
-	int mFd;
-	Wrench mCommand{Wrench::Zero()};
-	float mPacket[6]{};
-	size_t mReceived{0};
-};
+class TelemetryEntry;
+class TelemetryLogger;
+class TelemetryReader;
+class Sensor;
+class ImuSensor;
+class Actuator;
+class POCActuator;
 
 class Model {
 
 private:
 	Model(const double mass,
 	      const Eigen::Matrix3d &inertia,
-	      const std::string &name);
+	      const std::string &name,
+	      const Eigen::Vector3d &initPos,
+	      const double theta);
+
 	void setWorld(World *parentWorld);
 	void setLogger(TelemetryLogger *logger);
 	void logTelemetry();
+	// Reuse the model's encoding buffer instead of allocating one per tick.
+	std::string mSnapshot;
 
 public:
 	~Model();
 	static Model *create(const double mass,
 			     const Eigen::Matrix3d &inertia,
-			     const std::string &name);
+			     const std::string &name,
+			     const Eigen::Vector3d &initPos,
+			     const double theta);
 
 	/* expressed in world inertial frame */
 	void addWorldForce(const Eigen::Vector3d &force);
-	void addWorldForceAtPoint(const Eigen::Vector3d &force,
-				  const Eigen::Vector3d &point);
+	void addWorldForceAtPoint(const Eigen::Vector3d &force, const Eigen::Vector3d &point);
 	void addWorldTorque(const Eigen::Vector3d &torque);
 
 	/* expressed in relative body frame attached to model */
 	void addRelativeForce(const Eigen::Vector3d &force);
-	void addRelativeForceAtPoint(const Eigen::Vector3d &force,
-				     const Eigen::Vector3d &point);
+	void addRelativeForceAtPoint(const Eigen::Vector3d &force, const Eigen::Vector3d &point);
 	void addRelativeTorque(const Eigen::Vector3d &torque);
 
 	// The model takes ownership of the sensor.
 	void addSensor(Sensor *sensor);
+
+	// set attitude quaternion with respect to inertial world frame
+	void setAttitude(const Eigen::Vector4d &attitudeQuat);
+	void setWorldPos(const Eigen::Vector3d &worldPos);
 
 	/* getters */
 	const std::string &name() const
@@ -264,22 +137,54 @@ private:
 	const std::string mName;
 
 	std::vector<Sensor *> mSensors;
-	std::unique_ptr<FifoActuator> mActuator;
+	std::unique_ptr<POCActuator> mActuator;
 	World *mParentWorld{nullptr};
 	TelemetryLogger *mLogger;
 
 	bool mIsStatic{false};
 };
 
-class World {
+// The mode controls when the simulation advances. All modes use the same fixed
+// step.
+enum class RunMode { RealTime, FreeRunning, Lockstep };
+
+// Each spin call measures its own work, even when resuming an existing world.
+struct TimingStats {
+	uint64_t steps{0};
+	// Count steps that begin at least one full period after their scheduled
+	// start.
+	uint64_t missedDeadlines{0};
+	// Separate scheduling delay from the cost of advancing the model.
+	double maxLatenessUs{0};
+	double maxStepUs{0};
+	// Divide simulated seconds by elapsed wall seconds, including
+	// controller waits.
+	double realTimeFactor{0};
+};
+
+// World handles timer wakeups directly so missed callbacks need no separate
+// handler.
+class World : private neutron::Timer::Handler {
 public:
-	World();
+	// Keep the original real-time behavior for callers that omit the mode.
+	explicit World(RunMode mode = RunMode::RealTime);
 	~World();
 
 	static void sigHandler(int signum);
 
 	bool insertModel(Model *model, const std::string &actuatorPath = "");
-	double getSimTime();
+	// Convert ticks to seconds for consumers that need physical time.
+	double getSimTime() const;
+	// Expose the exact integer clock for telemetry and sensor scheduling.
+	uint64_t tick() const
+	{
+		return mTick;
+	}
+	// Return the last run's statistics without copying them.
+	const TimingStats &timing() const
+	{
+		return mTiming;
+	}
 
 	void updateForces(Model *model);
 	bool step();
@@ -293,14 +198,30 @@ private:
 
 	neutron::Loop *mLoop;
 	neutron::Timer *mTimer;
-	neutron::Timer::Handler *mHandler;
+	// The timer only wakes the event loop. Elapsed time determines work.
+	void processTimer() override {}
+	// Both runners use an absolute stopping tick and the same step
+	// instrumentation.
+	bool run(uint64_t endTick);
+	bool runLockstep(uint64_t endTick);
+	bool runContinuous(uint64_t endTick);
+	void timedStep();
+	// Preserve the pacing policy while resetting statistics for each run.
+	RunMode mMode;
+	TimingStats mTiming;
+	// A bounded run may finish on an IMU sample. Resume by waiting for its
+	// reply.
+	bool mAwaitingCommand{false};
 
 	TelemetryLogger *mLogger;
 	std::vector<Model *> mModels;
-	double mTimeStep{1.0 / kSimulationFrequencyHz};
-	double mSimTime{0.0};
+	// Count completed updates to avoid accumulating floating-point time
+	// errors.
+	uint64_t mTick{0};
 
-	bool mRunning;
+	// A stop signal can interrupt a wait or arrive between two catch-up
+	// steps.
+	volatile std::sig_atomic_t mRunning{0};
 	inline static World *sInstance;
 };
 

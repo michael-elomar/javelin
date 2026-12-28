@@ -1,7 +1,6 @@
-#include "javelin.hpp"
+#include <actuator.hpp>
 #include <cerrno>
 #include <fcntl.h>
-#include <system_error>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -43,8 +42,9 @@ void Actuator::applyBodyTorque(const Eigen::Vector3d &torque)
 	mModel.addRelativeTorque(torque);
 }
 
-FifoActuator::FifoActuator(Model &model, neutron::Loop &loop,
-			   const std::string &path)
+// Register the FIFO on the physics loop to serialize command updates with
+// stepping.
+POCActuator::POCActuator(Model &model, neutron::Loop &loop, const std::string &path)
 	: Actuator(model), mLoop(loop)
 {
 	if (mkfifo(path.c_str(), 0600) < 0 && errno != EEXIST)
@@ -68,13 +68,13 @@ FifoActuator::FifoActuator(Model &model, neutron::Loop &loop,
 	}
 }
 
-FifoActuator::~FifoActuator()
+POCActuator::~POCActuator()
 {
 	mLoop.remove(mFd);
 	close(mFd);
 }
 
-void FifoActuator::processEvent(int fd, uint32_t events)
+void POCActuator::processEvent(int fd, uint32_t events)
 {
 	if (!(events & NEUTRON_FD_EVENT_IN))
 		return;
@@ -82,28 +82,39 @@ void FifoActuator::processEvent(int fd, uint32_t events)
 	// Preserve incomplete frames and bound work so a busy writer cannot
 	// starve the simulation timer. Neutron uses level-triggered events.
 	static_assert(sizeof(mPacket) == 24);
-	auto *bytes = reinterpret_cast<unsigned char *>(mPacket);
-	for (int i = 0; i < 256; ++i) {
-		ssize_t n = read(fd, bytes + mReceived, sizeof(mPacket) - mReceived);
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n == 0 || (n < 0 && errno == EAGAIN))
-			return;
-		if (n < 0)
-			throw std::system_error(errno, std::generic_category(),
-						"Reading actuator FIFO");
 
-		mReceived += n;
-		if (mReceived == sizeof(mPacket)) {
-			Eigen::Map<const Eigen::Matrix<float, 6, 1>> packet(mPacket);
-			if (packet.allFinite())
-				mCommand = packet.cast<double>();
-			mReceived = 0;
+	auto *bytes = (uint8_t *)(mPacket);
+	ssize_t received = read(fd, bytes, sizeof(mPacket));
+	if (received <= 0) {
+		std::cout << "Couldn't read data from actuator fifo. Errno:" << errno << "."
+			  << strerror(errno) << std::endl;
+		throw std::system_error(errno, std::generic_category(), "Reading actuator FIFO");
+	}
+
+	// read was successful
+	if (received == sizeof(mPacket)) {
+		// Interpret the six floats in place. Reset the offset
+		// even if validation fails.
+		Eigen::Map<const Eigen::Matrix<float, 6, 1>> packet(mPacket);
+		mReceived = 0;
+		// Only finite wrenches may advance the controller
+		// handshake.
+		if (packet.allFinite()) {
+			mCommand = packet.cast<double>();
+			// Count identical replies too. A controller may
+			// hold the same force for many samples.
+			++mCommands;
+			// Leave later replies queued for the next IMU
+			// sample.
+			if (mLockstep)
+				return;
 		}
+	} else {
+		std::cout << "Partial actuator read. Must not fall here.\n";
 	}
 }
 
-void FifoActuator::apply()
+void POCActuator::apply()
 {
 	applyBodyFrame(mCommand);
 }
